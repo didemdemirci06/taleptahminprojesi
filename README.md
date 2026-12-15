@@ -80,9 +80,11 @@ sıfır olan gözlemler dışlanır.
 
 ## Stok kararları
 
-Kullanıcı mevcut stok, tedarik süresi ve servis seviyesi girer. Veri setinde
-stok, tedarik süresi ve servis seviyesi bulunmadığı için bunlar kullanıcı girdisi
-olarak alınır.
+Kullanıcı mevcut stok, bekleyen sipariş, tedarik süresi ve servis seviyesi girer.
+Veri setinde stok, tedarik süresi ve servis seviyesi bulunmadığı için bunlar
+kullanıcı girdisi olarak alınır. Stok hesaplamaları `calculate_stock_plan`
+fonksiyonunda ayrıştırılmıştır; tahmin modeli eğitimi ile stok optimizasyonu
+birbirinden bağımsızdır.
 
 Emniyet stoğu:
 
@@ -90,19 +92,57 @@ Emniyet stoğu:
 Emniyet stoğu = z × aylık talep standart sapması × sqrt(tedarik süresi)
 ```
 
+Tedarik süresi talebi:
+
+```text
+Tedarik süresi talebi =
+ortalama aylık talep × tedarik süresi
+```
+
 Yeniden sipariş noktası:
 
 ```text
 Yeniden sipariş noktası =
-ortalama aylık talep × tedarik süresi + emniyet stoğu
+tedarik süresi talebi + emniyet stoğu
 ```
 
 Önerilen sipariş miktarı:
 
 ```text
 Önerilen sipariş miktarı =
-max(0, 3 aylık tahmin + emniyet stoğu - mevcut stok)
+max(0, hedef stok - (mevcut stok + bekleyen sipariş))
 ```
+
+Hedef stok, yeniden sipariş noktası ile 3 aylık tahmin artı güvenlik stoğu
+değerlerinin büyük olanıdır.
+
+Ek stok göstergeleri:
+
+- Stok tükenme riski: tedarik süresi talep dağılımına göre stokta kalma olasılığı.
+- Stok karşılama süresi: kullanılabilir stok / ortalama aylık talep × 30 gün.
+- Tedarik süresi açığı: tedarik süresi talebi - kullanılabilir stok.
+- Stok fazlası/açığı: hedef stok ile kullanılabilir stok arasındaki fark.
+- Sipariş zamanı: yeniden sipariş noktasına ulaşmaya kalan gün.
+
+## EOQ varsayımları
+
+Veri setinde sipariş maliyeti ve elde bulundurma maliyeti bulunmadığı için EOQ
+hesabı varsayımsal kullanıcı girdileriyle yapılır. Varsayılan değerler arayüzde
+açıkça gösterilir ve gerçek maliyetmiş gibi sunulmaz.
+
+```text
+EOQ = sqrt(2 × yıllık talep × sipariş maliyeti /
+          yıllık elde bulundurma maliyeti)
+```
+
+## Dinamik arayüz ve senaryo karşılaştırması
+
+- Stok girdileri `st.session_state` anahtarlarıyla saklanır.
+- Stok girdisi değiştiğinde yalnızca stok hesaplamaları yeniden çalışır.
+- Tahmin modelleri `st.cache_data` ile önbelleğe alınır.
+- Önceki stok senaryosu yeni senaryo ile otomatik karşılaştırılır.
+- Depo veya ürün değiştiğinde senaryo bağlamı sıfırlanır.
+- Negatif stok ve geçersiz servis seviyesi kullanıcı arayüzünde engellenir.
 
 Model negatif tahmin üretebiliyorsa ham tahmin korunur; stok kararında negatif
 değer 0 ile sınırlanır.
@@ -112,4 +152,6 @@ değer 0 ile sınırlanır.
 - Seçilen ürünün aylık veri sayısı 30'dan azsa model çalıştırılmaz.
 - Mevsimsel model için 12 aylık periyot ve yeterli geçmiş gerekir.
 - Talep değişkenliği hesaplanamıyorsa stok formülleri gösterilmez.
+- Veri setinde tedarik süresi değişkenliği bulunmadığından güvenlik stoğu
+  yalnızca talep değişkenliği ve girilen tedarik süresiyle hesaplanır.
 - Bu proje gerçek stok maliyetini veya sipariş maliyetini tahmin etmez.

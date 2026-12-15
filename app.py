@@ -513,6 +513,51 @@ def build_performance_table(model_results):
     return pd.DataFrame(rows)
 
 
+def build_scenario_comparison_table(previous_plan, current_plan):
+    """Önceki ve yeni stok senaryolarının temel çıktılarını karşılaştırır."""
+    fields = [
+        ("Güvenlik stoğu", "safety_stock"),
+        ("Yeniden sipariş noktası", "reorder_point"),
+        ("Önerilen sipariş", "order_quantity"),
+        ("Stok tükenme riski (%)", "stockout_risk"),
+        ("Stok karşılama süresi (gün)", "inventory_days"),
+    ]
+    rows = []
+    for label, key in fields:
+        previous = previous_plan[key]
+        current = current_plan[key]
+        if previous is None or current is None:
+            delta = "N/A"
+        else:
+            delta = current - previous
+            delta = f"{delta:+,.2f}"
+        rows.append(
+            {
+                "KPI": label,
+                "Önceki senaryo": (
+                    "N/A" if previous is None else f"{previous:,.2f}"
+                ),
+                "Yeni senaryo": (
+                    "N/A" if current is None else f"{current:,.2f}"
+                ),
+                "Değişim": delta,
+            }
+        )
+    rows.append(
+        {
+            "KPI": "Stok durumu",
+            "Önceki senaryo": previous_plan["status"],
+            "Yeni senaryo": current_plan["status"],
+            "Değişim": (
+                "Değişti"
+                if previous_plan["status"] != current_plan["status"]
+                else "Aynı"
+            ),
+        }
+    )
+    return pd.DataFrame(rows)
+
+
 def build_forecast_chart(series, future):
     """Geçmiş ve tahmin edilen taleplerin aynı grafikte gösterir."""
     figure = go.Figure()
@@ -544,6 +589,111 @@ def build_forecast_chart(series, future):
     return figure
 
 
+def build_stock_comparison_chart(stock_plan):
+    """Mevcut stok, güvenlik stoğu ve yeniden sipariş noktasını karşılaştırır."""
+    figure = go.Figure()
+    figure.add_trace(
+        go.Bar(
+            x=["Mevcut + bekleyen stok", "Güvenlik stoğu", "Yeniden sipariş noktası"],
+            y=[
+                stock_plan["available_inventory"],
+                stock_plan["safety_stock"],
+                stock_plan["reorder_point"],
+            ],
+            marker_color=["#2563eb", "#0d9488", "#f97316"],
+            text=[
+                f"{stock_plan['available_inventory']:,.2f}",
+                f"{stock_plan['safety_stock']:,.2f}",
+                f"{stock_plan['reorder_point']:,.2f}",
+            ],
+            textposition="auto",
+        )
+    )
+    figure.update_layout(
+        title="Stok Seviyeleri Karşılaştırması",
+        yaxis_title="Birim",
+        template="plotly_white",
+        showlegend=False,
+    )
+    return figure
+
+
+def build_inventory_projection_chart(stock_plan, future_forecast):
+    """Tahmini stok seviyesinin gelecekteki değişimini çizdirir."""
+    projected = []
+    available = stock_plan["available_inventory"]
+    for forecast_value in future_forecast:
+        available -= max(0.0, float(forecast_value))
+        projected.append(available)
+
+    figure = go.Figure()
+    figure.add_trace(
+        go.Scatter(
+            x=future_forecast.index,
+            y=projected,
+            mode="lines+markers",
+            name="Tahmini stok",
+            line={"color": "#2563eb", "width": 3},
+        )
+    )
+    figure.add_hline(
+        y=stock_plan["available_inventory"],
+        line_dash="longdash",
+        line_color="#2563eb",
+        annotation_text="Mevcut + bekleyen stok",
+    )
+    figure.add_hline(
+        y=stock_plan["reorder_point"],
+        line_dash="dash",
+        line_color="#f97316",
+        annotation_text="Yeniden sipariş noktası",
+    )
+    figure.add_hline(
+        y=stock_plan["safety_stock"],
+        line_dash="dot",
+        line_color="#0d9488",
+        annotation_text="Güvenlik stoğu",
+    )
+    figure.add_hline(
+        y=0,
+        line_color="#dc2626",
+        annotation_text="Stok tükenme sınırı",
+    )
+    figure.update_layout(
+        title="Zaman İçinde Tahmini Stok Seviyesi",
+        xaxis_title="Ay",
+        yaxis_title="Stok",
+        hovermode="x unified",
+        template="plotly_white",
+    )
+    return figure
+
+
+def build_order_quantity_chart(stock_plan):
+    """Gerekli sipariş miktarı ile EOQ karşılaştırmasını çizdirir."""
+    figure = go.Figure(
+        data=[
+            go.Bar(
+                x=["Gerekli sipariş", "EOQ"],
+                y=[stock_plan["order_quantity"], stock_plan["eoq"]],
+                marker_color=["#2563eb", "#0d9488"],
+                text=[
+                    f"{stock_plan['order_quantity']:,.2f}",
+                    f"{stock_plan['eoq']:,.2f}",
+                ],
+                textposition="auto",
+            )
+        ]
+    )
+    figure.update_layout(
+        title="Önerilen Sipariş ve Ekonomik Sipariş Miktarı",
+        yaxis_title="Birim",
+        template="plotly_white",
+        showlegend=False,
+    )
+    return figure
+
+
 def calculate_stock_values(
     current_stock,
     lead_time,
@@ -551,26 +701,197 @@ def calculate_stock_values(
     monthly_series,
     forecast_3_month,
 ):
-    """Emniyet stoğu, yeniden sipariş noktası ve sipariş miktarını hesaplar."""
+    """Eski çağrılar için stok hesaplamasını yeni motorla uyumlu sağlar."""
+    plan = calculate_stock_plan(
+        current_stock=current_stock,
+        lead_time=lead_time,
+        service_level=service_level,
+        monthly_series=monthly_series,
+        forecast_3_month=forecast_3_month,
+    )
+    if plan is None:
+        return None
+    return {
+        "demand_std": plan["demand_std"],
+        "z_score": plan["z_score"],
+        "safety_stock": plan["safety_stock"],
+        "reorder_point": plan["reorder_point"],
+        "order_quantity": plan["order_quantity"],
+    }
+
+
+def calculate_stock_plan(
+    current_stock,
+    lead_time,
+    service_level,
+    monthly_series,
+    forecast_3_month,
+    pending_orders=0.0,
+    order_cost=500.0,
+    holding_cost_per_unit_per_month=2.0,
+    future_forecast=None,
+):
+    """Talep, tedarik süresi ve servis seviyesine göre stok planı üretir."""
     if len(monthly_series) < 2:
         return None
 
-    demand_std = float(monthly_series.std(ddof=1))
-    if np.isnan(demand_std):
+    numeric_inputs = {
+        "Mevcut stok": current_stock,
+        "Tedarik süresi": lead_time,
+        "Servis seviyesi": service_level,
+        "Bekleyen sipariş": pending_orders,
+        "Sipariş maliyeti": order_cost,
+        "Elde bulundurma maliyeti": holding_cost_per_unit_per_month,
+        "3 aylık tahmin": forecast_3_month,
+    }
+    for label, value in numeric_inputs.items():
+        if not np.isfinite(value):
+            raise ValueError(f"{label} geçerli bir sayı olmalı.")
+
+    if current_stock < 0:
+        raise ValueError("Mevcut stok negatif olamaz.")
+    if pending_orders < 0:
+        raise ValueError("Bekleyen sipariş negatif olamaz.")
+    if lead_time <= 0:
+        raise ValueError("Tedarik süresi sıfırdan büyük olmalı.")
+    if not 50 <= service_level <= 99.9:
+        raise ValueError("Servis seviyesi %50 ile %99.9 arasında olmalı.")
+    if order_cost <= 0:
+        raise ValueError("Sipariş maliyeti sıfırdan büyük olmalı.")
+    if holding_cost_per_unit_per_month <= 0:
+        raise ValueError("Elde bulundurma maliyeti sıfırdan büyük olmalı.")
+    if forecast_3_month < 0:
+        raise ValueError("3 aylık tahmin negatif olamaz.")
+
+    demand_values = np.asarray(monthly_series, dtype=float)
+    if not np.all(np.isfinite(demand_values)):
+        raise ValueError("Aylık talep serisi sonlu sayılar içermeli.")
+
+    demand_std = float(np.std(demand_values, ddof=1))
+    average_demand = float(np.mean(demand_values))
+    if not np.isfinite(demand_std) or not np.isfinite(average_demand):
         return None
 
+    warnings_list = []
+    if np.any(demand_values < 0):
+        warnings_list.append(
+            "Seride negatif talep bulundu; stok formülleri ham aylık talep "
+            "ortalaması ve standart sapmasını kullanır."
+        )
+
     z_score = NormalDist().inv_cdf(service_level / 100)
-    safety_stock = z_score * demand_std * np.sqrt(lead_time)
-    average_demand = float(monthly_series.mean())
-    reorder_point = average_demand * lead_time + safety_stock
-    order_quantity = max(0, forecast_3_month + safety_stock - current_stock)
+    lead_time_demand = max(0.0, average_demand * lead_time)
+    lead_time_demand_std = demand_std * np.sqrt(lead_time)
+    safety_stock = z_score * lead_time_demand_std
+    reorder_point = lead_time_demand + safety_stock
+    available_inventory = current_stock + pending_orders
+    target_stock = max(reorder_point, forecast_3_month + safety_stock)
+    shortage = max(0.0, target_stock - available_inventory)
+    surplus = max(0.0, available_inventory - target_stock)
+    order_quantity = shortage
+
+    if demand_std == 0:
+        stockout_risk = (
+            100.0 if available_inventory < lead_time_demand else 0.0
+        )
+    else:
+        lead_time_distribution = NormalDist(
+            mu=lead_time_demand,
+            sigma=lead_time_demand_std,
+        )
+        stockout_risk = (
+            1 - lead_time_distribution.cdf(available_inventory)
+        ) * 100
+    stockout_risk = float(np.clip(stockout_risk, 0.0, 100.0))
+
+    if average_demand > 0:
+        inventory_days = available_inventory / average_demand * 30
+        days_to_reorder = max(
+            0.0,
+            (available_inventory - reorder_point) / average_demand * 30,
+        )
+        lead_time_shortage = max(
+            0.0,
+            lead_time_demand - available_inventory,
+        )
+    else:
+        inventory_days = None
+        days_to_reorder = None
+        lead_time_shortage = lead_time_demand
+
+    annual_demand = max(0.0, average_demand * 12)
+    annual_holding_cost = holding_cost_per_unit_per_month * 12
+    eoq = (
+        np.sqrt(
+            (2 * annual_demand * order_cost)
+            / annual_holding_cost
+        )
+        if annual_demand > 0
+        else 0.0
+    )
+    eoq = float(eoq)
+    eoq_rounded_order = (
+        float(np.ceil(order_quantity / eoq) * eoq)
+        if order_quantity > 0 and eoq > 0
+        else 0.0
+    )
+
+    if available_inventory > target_stock:
+        status = "Aşırı stok mevcut"
+        status_message = (
+            "Mevcut ve bekleyen stok, hedef stok seviyesini aşıyor."
+        )
+    elif available_inventory >= target_stock:
+        status = "Sipariş gerekmiyor"
+        status_message = (
+            "Kullanılabilir stok hedef stok seviyesini karşılıyor."
+        )
+    elif available_inventory <= lead_time_demand:
+        status = "Acil sipariş gerekli"
+        status_message = (
+            "Kullanılabilir stok, tedarik süresi talebini karşılamıyor."
+        )
+    elif available_inventory < reorder_point:
+        status = "Stok kritik seviyede"
+        status_message = (
+            "Kullanılabilir stok yeniden sipariş noktasının altında."
+        )
+    else:
+        status = "Stok yeterli"
+        status_message = (
+            "Kullanılabilir stok yeniden sipariş noktasının üzerinde."
+        )
+
+    projected_inventory = []
+    if future_forecast is not None:
+        projected = available_inventory
+        for forecast_value in np.asarray(future_forecast, dtype=float):
+            projected -= max(0.0, float(forecast_value))
+            projected_inventory.append(projected)
 
     return {
+        "average_demand": average_demand,
         "demand_std": demand_std,
         "z_score": z_score,
+        "lead_time_demand": lead_time_demand,
+        "lead_time_demand_std": lead_time_demand_std,
         "safety_stock": safety_stock,
         "reorder_point": reorder_point,
+        "available_inventory": available_inventory,
+        "target_stock": target_stock,
+        "shortage": shortage,
+        "surplus": surplus,
         "order_quantity": order_quantity,
+        "stockout_risk": stockout_risk,
+        "inventory_days": inventory_days,
+        "days_to_reorder": days_to_reorder,
+        "lead_time_shortage": lead_time_shortage,
+        "eoq": eoq,
+        "eoq_rounded_order": eoq_rounded_order,
+        "status": status,
+        "status_message": status_message,
+        "projected_inventory": projected_inventory,
+        "warnings": warnings_list,
     }
 
 
@@ -592,7 +913,16 @@ def main():
 
     st.sidebar.header("Seçimler")
     warehouse_list = sorted(model_data["Warehouse"].dropna().unique())
-    selected_warehouse = st.sidebar.selectbox("Depo", warehouse_list)
+    if (
+        "selected_warehouse" not in st.session_state
+        or st.session_state["selected_warehouse"] not in warehouse_list
+    ):
+        st.session_state["selected_warehouse"] = warehouse_list[0]
+    selected_warehouse = st.sidebar.selectbox(
+        "Depo",
+        warehouse_list,
+        key="selected_warehouse",
+    )
 
     warehouse_products = sorted(
         model_data.loc[
@@ -600,11 +930,21 @@ def main():
             "Product_Code",
         ].dropna().unique()
     )
-    selected_product = st.sidebar.selectbox("Ürün", warehouse_products)
+    if (
+        "selected_product" not in st.session_state
+        or st.session_state["selected_product"] not in warehouse_products
+    ):
+        st.session_state["selected_product"] = warehouse_products[0]
+    selected_product = st.sidebar.selectbox(
+        "Ürün",
+        warehouse_products,
+        key="selected_product",
+    )
 
     model_choice = st.sidebar.selectbox(
         "Tahmin modeli",
         ["Önerilen model", "Holt-Winters", "SARIMA", "Random Forest"],
+        key="model_choice",
     )
 
     st.sidebar.subheader("Stok girdileri")
@@ -613,6 +953,11 @@ def main():
         min_value=0.0,
         value=0.0,
         step=100.0,
+        key="current_stock",
+        help=(
+            "Mevcut stok arttıkça önerilen sipariş miktarı azalır. "
+            "Emniyet stoğu ve yeniden sipariş noktası değişmez."
+        ),
     )
     lead_time = st.sidebar.number_input(
         "Tedarik süresi (ay)",
@@ -620,6 +965,11 @@ def main():
         max_value=24.0,
         value=1.0,
         step=0.25,
+        key="lead_time",
+        help=(
+            "Tedarik süresi arttıkça emniyet stoğu ve yeniden sipariş "
+            "noktası artar; sipariş miktarı da güvenlik stoğu üzerinden değişebilir."
+        ),
     )
     service_level = st.sidebar.slider(
         "Servis seviyesi (%)",
@@ -627,7 +977,44 @@ def main():
         max_value=99.9,
         value=95.0,
         step=0.1,
+        key="service_level",
+        help=(
+            "Servis seviyesi arttıkça z değeri ve emniyet stoğu artar; "
+            "yeniden sipariş noktası ve sipariş miktarı da değişebilir."
+        ),
     )
+    pending_orders = st.sidebar.number_input(
+        "Bekleyen sipariş",
+        min_value=0.0,
+        value=0.0,
+        step=100.0,
+        key="pending_orders",
+        help=(
+            "Tedarik sürecinde bekleyen sipariş miktarı kullanılabilir "
+            "stok hesabına eklenir."
+        ),
+    )
+
+    with st.sidebar.expander("EOQ maliyet varsayımları"):
+        order_cost = st.number_input(
+            "Sipariş maliyeti (bir sipariş)",
+            min_value=0.01,
+            value=500.0,
+            step=50.0,
+            key="order_cost",
+            help="Veri setinde gerçek sipariş maliyeti bulunmadığı için varsayımsal değer.",
+        )
+        holding_cost = st.number_input(
+            "Elde bulundurma maliyeti (birim/ay)",
+            min_value=0.01,
+            value=2.0,
+            step=0.5,
+            key="holding_cost",
+            help="Veri setinde gerçek maliyet bulunmadığı için varsayımsal değer.",
+        )
+        st.caption(
+            "EOQ yalnızca bu varsayımsal maliyet girdileriyle hesaplanır."
+        )
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Satır sayısı", f"{len(data):,}")
@@ -739,40 +1126,187 @@ def main():
         f"{forecast_3_month:,.2f}",
     )
 
-    stock_values = calculate_stock_values(
-        current_stock,
-        lead_time,
-        service_level,
-        monthly,
-        forecast_3_month,
+    current_scenario = {
+        "current_stock": current_stock,
+        "lead_time": lead_time,
+        "service_level": service_level,
+        "pending_orders": pending_orders,
+        "order_cost": order_cost,
+        "holding_cost": holding_cost,
+    }
+    scenario_context = (
+        selected_warehouse,
+        selected_product,
+        selected_result["name"],
+        round(forecast_3_month, 6),
     )
+    last_scenario = st.session_state.get("last_stock_scenario")
+    last_context = st.session_state.get("last_stock_context")
 
-    if stock_values is None:
+    if last_context != scenario_context:
+        previous_scenario = None
+    elif last_scenario != current_scenario:
+        previous_scenario = last_scenario
+    else:
+        previous_scenario = st.session_state.get("previous_stock_scenario")
+
+    st.session_state["previous_stock_scenario"] = previous_scenario
+    st.session_state["last_stock_scenario"] = current_scenario
+    st.session_state["last_stock_context"] = scenario_context
+
+    try:
+        stock_plan = calculate_stock_plan(
+            current_stock=current_stock,
+            lead_time=lead_time,
+            service_level=service_level,
+            monthly_series=monthly,
+            forecast_3_month=forecast_3_month,
+            pending_orders=pending_orders,
+            order_cost=order_cost,
+            holding_cost_per_unit_per_month=holding_cost,
+            future_forecast=future_decision,
+        )
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+
+    if stock_plan is None:
         st.warning(
             "Talep değişkenliği hesaplanamadı. Emniyet stoğu ve "
             "yeniden sipariş noktası gösterilemiyor."
         )
     else:
-        stock_col1, stock_col2, stock_col3 = st.columns(3)
-        stock_col1.metric(
-            "Emniyet stoğu",
-            f"{stock_values['safety_stock']:,.2f}",
+        st.subheader("Dinamik stok kararları")
+        if stock_plan["status"] == "Acil sipariş gerekli":
+            st.error(
+                f"**{stock_plan['status']}** — "
+                f"{stock_plan['status_message']}"
+            )
+        elif stock_plan["status"] in {
+            "Stok kritik seviyede",
+            "Aşırı stok mevcut",
+        }:
+            st.warning(
+                f"**{stock_plan['status']}** — "
+                f"{stock_plan['status_message']}"
+            )
+        else:
+            st.success(
+                f"**{stock_plan['status']}** — "
+                f"{stock_plan['status_message']}"
+            )
+
+        kpi_row1 = st.columns(4)
+        kpi_row1[0].metric(
+            "Tahmin Edilen Aylık Talep",
+            f"{forecast_3_month / 3:,.2f}",
         )
-        stock_col2.metric(
-            "Yeniden sipariş noktası",
-            f"{stock_values['reorder_point']:,.2f}",
+        kpi_row1[1].metric(
+            "Mevcut Stok",
+            f"{current_stock:,.2f}",
         )
-        stock_col3.metric(
-            "Önerilen sipariş miktarı",
-            f"{stock_values['order_quantity']:,.2f}",
+        kpi_row1[2].metric(
+            "Güvenlik Stoğu",
+            f"{stock_plan['safety_stock']:,.2f}",
         )
+        kpi_row1[3].metric(
+            "Yeniden Sipariş Noktası",
+            f"{stock_plan['reorder_point']:,.2f}",
+        )
+
+        kpi_row2 = st.columns(4)
+        kpi_row2[0].metric(
+            "Önerilen Sipariş Miktarı",
+            f"{stock_plan['order_quantity']:,.2f}",
+        )
+        kpi_row2[1].metric(
+            "Stok Karşılama Süresi",
+            (
+                "N/A"
+                if stock_plan["inventory_days"] is None
+                else f"{stock_plan['inventory_days']:,.1f} gün"
+            ),
+        )
+        kpi_row2[2].metric(
+            "Stok Tükenme Riski",
+            f"{stock_plan['stockout_risk']:,.1f}%",
+        )
+        kpi_row2[3].metric(
+            "Stok Durumu",
+            stock_plan["status"],
+        )
+
+        detail_row = st.columns(4)
+        detail_row[0].metric(
+            "Tedarik Süresi Talebi",
+            f"{stock_plan['lead_time_demand']:,.2f}",
+        )
+        detail_row[1].metric(
+            "Tedarik Süresi Açığı",
+            f"{stock_plan['lead_time_shortage']:,.2f}",
+        )
+        detail_row[2].metric(
+            "Stok Fazlası",
+            f"{stock_plan['surplus']:,.2f}",
+        )
+        detail_row[3].metric(
+            "Hedef Stok",
+            f"{stock_plan['target_stock']:,.2f}",
+        )
+
+        order_time = (
+            "Hemen sipariş ver"
+            if stock_plan["days_to_reorder"] == 0
+            else (
+                f"{stock_plan['days_to_reorder']:,.1f} gün sonra"
+                if stock_plan["days_to_reorder"] is not None
+                else "N/A"
+            )
+        )
+        st.caption(
+            f"Bekleyen sipariş: **{pending_orders:,.2f}** | "
+            f"Kullanılabilir stok: **{stock_plan['available_inventory']:,.2f}** | "
+            f"Önerilen sipariş zamanı: **{order_time}**"
+        )
+
+        chart_col1, chart_col2 = st.columns(2)
+        with chart_col1:
+            st.plotly_chart(
+                build_stock_comparison_chart(stock_plan),
+                width="stretch",
+            )
+        with chart_col2:
+            st.plotly_chart(
+                build_inventory_projection_chart(
+                    stock_plan,
+                    future_decision,
+                ),
+                width="stretch",
+            )
+
+        order_chart_col1, order_chart_col2 = st.columns([2, 1])
+        with order_chart_col1:
+            st.plotly_chart(
+                build_order_quantity_chart(stock_plan),
+                width="stretch",
+            )
+        with order_chart_col2:
+            st.metric("EOQ", f"{stock_plan['eoq']:,.2f}")
+            st.metric(
+                "EOQ'ya Yuvarlanmış Sipariş",
+                f"{stock_plan['eoq_rounded_order']:,.2f}",
+            )
+            st.caption(
+                "EOQ, varsayımsal sipariş ve elde bulundurma maliyetleriyle "
+                "hesaplanır."
+            )
 
         with st.expander("Kullanılan stok formülleri"):
             st.write(
-                f"Talep standart sapması (σ): **{stock_values['demand_std']:,.2f}**"
+                f"Talep standart sapması (σ): **{stock_plan['demand_std']:,.2f}**"
             )
             st.write(
-                f"Servis seviyesi için z değeri: **{stock_values['z_score']:,.2f}**"
+                f"Servis seviyesi için z değeri: **{stock_plan['z_score']:,.2f}**"
             )
             st.latex(
                 r"\text{Emniyet stoğu} = z \times \sigma \times \sqrt{\text{tedarik süresi}}"
@@ -784,8 +1318,61 @@ def main():
             )
             st.latex(
                 r"\text{Önerilen sipariş miktarı} = "
-                r"\max(0,\text{3 aylık tahmin} + \text{emniyet stoğu}"
-                r" - \text{mevcut stok})"
+                r"\max(0,\text{Hedef stok} - "
+                r"( \text{mevcut stok} + \text{bekleyen sipariş} ))"
+            )
+            st.latex(
+                r"\text{EOQ} = "
+                r"\sqrt{\frac{2 \times \text{yıllık talep} "
+                r"\times \text{sipariş maliyeti}}"
+                r"{\text{yıllık elde bulundurma maliyeti}}}"
+            )
+
+        if stock_plan["warnings"]:
+            for warning in stock_plan["warnings"]:
+                st.warning(warning)
+
+        st.subheader("Senaryo karşılaştırması")
+        if previous_scenario is not None:
+            previous_plan = calculate_stock_plan(
+                current_stock=previous_scenario["current_stock"],
+                lead_time=previous_scenario["lead_time"],
+                service_level=previous_scenario["service_level"],
+                monthly_series=monthly,
+                forecast_3_month=forecast_3_month,
+                pending_orders=previous_scenario["pending_orders"],
+                order_cost=previous_scenario["order_cost"],
+                holding_cost_per_unit_per_month=previous_scenario[
+                    "holding_cost"
+                ],
+                future_forecast=future_decision,
+            )
+            st.dataframe(
+                build_scenario_comparison_table(previous_plan, stock_plan),
+                width="stretch",
+                hide_index=True,
+            )
+            previous_values = pd.DataFrame(
+                [
+                    {
+                        "Senaryo": "Önceki",
+                        **previous_scenario,
+                    },
+                    {
+                        "Senaryo": "Yeni",
+                        **current_scenario,
+                    },
+                ]
+            )
+            st.dataframe(
+                previous_values,
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.info(
+                "Bir stok girdisini değiştirdiğinizde önceki senaryo burada "
+                "otomatik olarak karşılaştırılır."
             )
 
     with st.expander("Negatif tahminlerin ele alınması"):
